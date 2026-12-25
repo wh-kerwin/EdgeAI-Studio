@@ -27,54 +27,49 @@ const visionModels = computed(() => modelStore.definitions.filter((m) => m.categ
 function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (file) void applyFile(file)
+  if (file) void setImage(file)
   input.value = ''
 }
 
 function onDrop(event: DragEvent) {
   dragOver.value = false
   const file = event.dataTransfer?.files?.[0]
-  if (file) void applyFile(file)
+  if (file) void setImage(file)
 }
 
-async function applyFile(file: File): Promise<void> {
+async function setImage(file: File) {
   if (!file.type.startsWith('image/')) {
     Message.warning('请选择图片文件')
     return
   }
-  try {
-    imageBlob.value = await compressImageBlob(file)
-    if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
-    imageUrl.value = URL.createObjectURL(imageBlob.value)
-    result.value = []
-  } catch (error) {
-    Message.error(error instanceof Error ? error.message : '图片读取失败')
-  }
+  imageBlob.value = await compressImageBlob(file)
+  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
+  imageUrl.value = URL.createObjectURL(imageBlob.value)
+  result.value = []
 }
 
-async function run(): Promise<void> {
+const currentModel = computed<ModelDefinition | undefined>(() =>
+  modelStore.definitions.find((m) => m.id === selectedModelId.value),
+)
+
+async function run() {
   if (!imageBlob.value) {
     Message.warning('请先选择图片')
-    return
-  }
-  if (!selectedModelId.value) {
-    Message.warning('请选择模型')
     return
   }
   running.value = true
   result.value = []
   try {
-    if (modelStore.getStatus(selectedModelId.value) !== 'READY') {
-      await modelStore.loadModel(selectedModelId.value, selectedBackend.value)
+    const definition = currentModel.value
+    if (definition && modelStore.getStatus(definition.id) !== 'READY') {
+      await modelStore.loadModel(definition.id, selectedBackend.value)
     }
-    const prediction = await modelStore.predictImage(selectedModelId.value, imageBlob.value)
+    const prediction = await modelStore.predictImage(selectedModelId.value, imageBlob.value, 'image-classification')
+    if (prediction.output.kind === 'classification') {
+      result.value = (prediction.output as ClassificationOutput).items
+    }
     duration.value = prediction.duration
     usedBackend.value = prediction.backend
-    if (prediction.output.kind === 'classification') {
-      result.value = (prediction.output as ClassificationOutput).items.slice(0, 5)
-    } else {
-      Message.warning('当前模型不是分类模型，请前往目标检测页面')
-    }
   } catch (error) {
     Message.error(error instanceof Error ? error.message : '推理失败')
   } finally {
@@ -82,8 +77,8 @@ async function run(): Promise<void> {
   }
 }
 
-function onModelChange(): void {
-  result.value = []
+function scorePercent(score: number): number {
+  return Math.min(100, Math.round(score * 100))
 }
 </script>
 
@@ -92,16 +87,16 @@ function onModelChange(): void {
     <header class="page-header">
       <div>
         <h1 class="page-title">图片分类</h1>
-        <p class="page-subtitle">模型在 Web Worker 中执行，支持 WebGPU / WASM 后端切换</p>
+        <p class="page-subtitle">模型在浏览器本地推理，图片不会上传到任何服务器</p>
       </div>
     </header>
 
     <a-row :gutter="[16, 16]">
-      <a-col :xs="24" :lg="14">
+      <a-col :xs="24" :lg="12">
         <a-card class="panel" title="输入图片">
           <div
             class="drop-zone"
-            :class="{ 'drag-over': dragOver }"
+            :class="{ active: dragOver }"
             @dragover.prevent="dragOver = true"
             @dragleave="dragOver = false"
             @drop.prevent="onDrop"
@@ -117,49 +112,66 @@ function onModelChange(): void {
           </div>
 
           <div class="controls">
-            <a-select v-model="selectedModelId" size="small" :style="{ width: '220px' }" @change="onModelChange">
-              <a-option v-for="model in visionModels" :key="model.id" :value="model.id">{{ model.name }}</a-option>
+            <a-select v-model="selectedModelId" size="small" style="width: 220px">
+              <a-option v-for="model in visionModels" :key="model.id" :value="model.id">
+                {{ model.name }}
+              </a-option>
             </a-select>
-            <a-select v-model="selectedBackend" size="small" :style="{ width: '120px' }">
+            <a-select v-model="selectedBackend" size="small" style="width: 110px">
               <a-option value="auto">自动后端</a-option>
               <a-option value="webgpu">WebGPU</a-option>
               <a-option value="wasm">WASM</a-option>
             </a-select>
-            <a-button type="primary" :loading="running" @click="run">
-              <template #icon><icon-eye /></template>
-              开始分类
-            </a-button>
+            <a-button type="primary" size="small" :loading="running" @click="run">开始识别</a-button>
           </div>
+
+          <a-progress
+            v-if="modelStore.progress[selectedModelId]"
+            :percent="modelStore.progress[selectedModelId]!.progress / 100"
+            size="small"
+          />
           <div v-if="modelStore.progress[selectedModelId]" class="progress-text">
-            加载进度：{{ modelStore.progress[selectedModelId]?.progress }}% ·
-            {{ modelStore.progress[selectedModelId]?.status }}
+            {{ modelStore.progress[selectedModelId]!.status }} · {{ modelStore.progress[selectedModelId]!.progress }}%
           </div>
         </a-card>
       </a-col>
 
-      <a-col :xs="24" :lg="10">
-        <a-card title="识别结果" class="panel">
-          <a-empty v-if="!result.length" description="运行后展示 Top 5 分类结果" />
-          <div v-else class="result-list">
-            <div v-for="(item, index) in result" :key="item.label" class="result-row">
+      <a-col :xs="24" :lg="12">
+        <a-card class="panel" title="识别结果">
+          <div v-if="result.length" class="result-list">
+            <div v-for="(item, index) in result" :key="`${item.label}-${index}`" class="result-row">
               <div class="result-label">
                 <span class="rank">{{ index + 1 }}</span>
                 {{ item.label }}
               </div>
-              <a-progress :percent="item.score" :show-text="false" size="small" />
-              <span class="score">{{ (item.score * 100).toFixed(1) }}%</span>
+              <a-progress
+                :percent="scorePercent(item.score) / 100"
+                :stroke-width="8"
+                size="small"
+                :show-text="false"
+              />
+              <span class="score">{{ scorePercent(item.score) }}%</span>
             </div>
           </div>
-
-          <a-row :gutter="[12, 12]" class="section">
-            <a-col :span="12">
-              <StatCard title="耗时" :value="formatMs(duration)" accent="blue" />
-            </a-col>
-            <a-col :span="12">
-              <StatCard title="后端" :value="usedBackend?.toUpperCase() ?? '-'" accent="green" />
-            </a-col>
-          </a-row>
+          <a-empty v-else description="选择图片后点击开始识别" />
         </a-card>
+      </a-col>
+    </a-row>
+
+    <a-row :gutter="[16, 16]" class="section">
+      <a-col :xs="24" :sm="8">
+        <StatCard title="本次推理耗时" :value="formatMs(duration)" accent="blue" />
+      </a-col>
+      <a-col :xs="24" :sm="8">
+        <StatCard title="执行后端" :value="usedBackend?.toUpperCase() ?? '-'" hint="由运行环境检测决定" accent="green" />
+      </a-col>
+      <a-col :xs="24" :sm="8">
+        <StatCard
+          title="Top-1 置信度"
+          :value="result[0] ? `${scorePercent(result[0].score)}%` : '-'"
+          :hint="result[0]?.label"
+          accent="purple"
+        />
       </a-col>
     </a-row>
   </div>
@@ -189,20 +201,27 @@ function onModelChange(): void {
 .drop-zone {
   border: 1px dashed var(--color-border-3);
   border-radius: 8px;
-  padding: 16px;
-  text-align: center;
   background: var(--color-fill-1);
-  cursor: pointer;
   transition: border-color 0.2s;
 }
 
-.drop-zone.drag-over {
+.drop-zone.active {
   border-color: rgb(var(--primary-6));
+}
+
+.drop-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 260px;
+  cursor: pointer;
+  padding: 16px;
 }
 
 .preview {
   max-width: 100%;
-  max-height: 360px;
+  max-height: 320px;
   border-radius: 6px;
 }
 
@@ -212,7 +231,7 @@ function onModelChange(): void {
 }
 
 .upload-hint {
-  margin-top: 4px;
+  margin-top: 6px;
   font-size: 11px;
   color: var(--color-text-4);
 }
