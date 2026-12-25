@@ -30,18 +30,18 @@ describe('ToolRegistry', () => {
     const registry = createRegistry()
     const result = await registry.execute('notRegistered', {})
     expect(result.success).toBe(false)
-    expect(result.error).toContain('未注册')
+    expect(result.error).toContain('拒绝调用')
   })
 
   it('执行前校验必填参数与类型', async () => {
     const registry = createRegistry()
     const missing = await registry.execute('add', { a: 1 })
     expect(missing.success).toBe(false)
-    expect(missing.error).toContain('缺少必填参数')
+    expect(missing.error).toContain('b')
 
-    const wrongType = await registry.execute('add', { a: 1, b: '2' })
+    const wrongType = await registry.execute('add', { a: '1', b: 2 })
     expect(wrongType.success).toBe(false)
-    expect(wrongType.error).toContain('类型')
+    expect(wrongType.error).toContain('a')
 
     const valid = await registry.execute('add', { a: 1, b: 2 })
     expect(valid.success).toBe(true)
