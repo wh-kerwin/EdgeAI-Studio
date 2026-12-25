@@ -29,92 +29,89 @@ const runtimeLabel = computed(() => {
   return 'WebLLM'
 })
 
-const categoryLabel = computed(() => {
-  if (props.model.category === 'vision') return '视觉'
-  if (props.model.category === 'llm') return 'LLM'
-  if (props.model.category === 'embedding') return 'Embedding'
-  if (props.model.category === 'nlp') return 'NLP'
-  return 'OCR'
+const backendSupport = computed(() => {
+  const items: string[] = []
+  if (props.model.supportsWebGPU) items.push('WebGPU')
+  if (props.model.supportsWasm) items.push('WASM')
+  return items.join(' / ')
 })
 
-function onLoad() {
-  if (canUnload.value) return
-  emit('load', 'auto')
-}
-
-function onLoadWebGPU() {
-  emit('load', 'webgpu')
-}
-
-function onLoadWasm() {
-  emit('load', 'wasm')
-}
+const loadedBackend = computed(() => props.record?.backend?.toUpperCase() ?? null)
 </script>
 
 <template>
-  <a-card class="model-card" :class="{ selectable }" :hoverable="selectable">
-    <template #title>
-      <div class="card-title">
+  <a-card class="model-card" :class="{ 'is-active': status === 'READY' }" :hoverable="false">
+    <div class="card-header">
+      <div class="title-block">
         <span class="model-name">{{ model.name }}</span>
-        <a-tag size="small" color="arcoblue" class="category-tag">{{ categoryLabel }}</a-tag>
+        <a-tag size="small" color="arcoblue" class="category-tag">{{ model.category.toUpperCase() }}</a-tag>
       </div>
-    </template>
+      <StatusTag :status="status" />
+    </div>
 
     <p class="description">{{ model.description }}</p>
 
     <div class="meta">
-      <span class="meta-item">
-        <icon-storage />
-        {{ runtimeLabel }}
-      </span>
-      <span class="meta-item">{{ formatBytes(model.sizeMB * 1024 * 1024) }}</span>
-      <span class="meta-item">{{ model.license }}</span>
-      <span class="meta-item">{{ model.version }}</span>
+      <span class="meta-item"><icon-storage /> {{ runtimeLabel }}</span>
+      <span class="meta-item">约 {{ formatBytes(model.sizeMB * 1024 * 1024) }}</span>
+      <span class="meta-item">{{ backendSupport }}</span>
     </div>
 
-    <div class="runtime-info">
-      <span class="backend-badge">{{ record?.backend?.toUpperCase() ?? '未选择后端' }}</span>
-      <StatusTag :status="status" />
-      <span v-if="isBusy" class="loading-text">处理中…</span>
-    </div>
-
-    <div v-if="isBusy && progress" class="progress-block">
-      <a-progress :percent="progressPercent / 100" :show-text="false" size="small" status="normal" />
-      <div class="progress-text">{{ progress.status }} {{ progressPercent }}%</div>
+    <div v-if="progress" class="progress-block">
+      <a-progress :percent="progressPercent / 100" :stroke-width="6" size="small" />
+      <div class="progress-text">
+        {{ progress.status }} · {{ progressPercent.toFixed(0) }}%
+      </div>
     </div>
 
     <div v-if="record?.lastError" class="error-text">{{ record.lastError }}</div>
 
+    <div v-if="record" class="runtime-info">
+      <span v-if="loadedBackend" class="backend-badge">当前后端 {{ loadedBackend }}</span>
+      <span v-if="record.loadDurationMs">加载 {{ (record.loadDurationMs / 1000).toFixed(1) }}s</span>
+      <span v-if="record.inferenceCount">推理 {{ record.inferenceCount }} 次</span>
+    </div>
+
     <div class="actions">
-      <a-button
-        v-if="!canUnload"
-        type="primary"
-        size="small"
-        :loading="loading"
-        :disabled="isBusy"
-        @click="onLoad"
-      >
-        <template #icon><icon-download /></template>
-        加载
-      </a-button>
-      <a-button v-else size="small" status="danger" :disabled="isBusy" @click="emit('unload')">
-        <template #icon><icon-pause-circle /></template>
-        卸载
-      </a-button>
-
-      <a-dropdown v-if="model.supportsWebGPU || model.supportsWasm" position="bottom" @select="(key) => emit('load', key as 'webgpu' | 'wasm')">
-        <a-button size="small" :disabled="isBusy">
-          <template #icon><icon-launch /></template>
-          切换后端
+      <template v-if="canUnload">
+        <a-button size="small" status="danger" :disabled="isBusy" @click="emit('unload')">
+          <template #icon><icon-pause-circle /></template>
+          卸载
         </a-button>
-        <template #content>
-          <a-doption v-if="model.supportsWebGPU" value="webgpu">WebGPU</a-doption>
-          <a-doption v-if="model.supportsWasm" value="wasm">WASM</a-doption>
-        </template>
-      </a-dropdown>
-
-      <a-link class="repo-link" :href="`https://huggingface.co/${model.repo}`" target="_blank">
-        模型主页
+        <a-button
+          v-if="model.supportsWebGPU"
+          size="small"
+          :disabled="isBusy"
+          @click="emit('load', 'webgpu')"
+        >
+          WebGPU
+        </a-button>
+        <a-button
+          v-if="model.supportsWasm"
+          size="small"
+          :disabled="isBusy"
+          @click="emit('load', 'wasm')"
+        >
+          WASM
+        </a-button>
+      </template>
+      <template v-else>
+        <a-button type="primary" size="small" :loading="loading" @click="emit('load')">
+          <template #icon><icon-download /></template>
+          加载模型
+        </a-button>
+        <a-button
+          v-if="model.supportsWasm && model.supportsWebGPU"
+          size="small"
+          :disabled="loading"
+          @click="emit('load', 'wasm')"
+        >
+          WASM
+        </a-button>
+      </template>
+      <slot name="extra" />
+      <a-link v-if="model.repo" :href="`https://huggingface.co/${model.repo}`" target="_blank" class="repo-link">
+        模型主页 <icon-launch />
       </a-link>
     </div>
   </a-card>
@@ -124,29 +121,51 @@ function onLoadWasm() {
 .model-card {
   height: 100%;
   border-radius: 8px;
+  transition: border-color 0.2s;
 }
 
-.card-title {
+.model-card.is-active {
+  border-color: rgb(64 128 255 / 45%);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.title-block {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .model-name {
   font-size: 15px;
   font-weight: 600;
+  color: var(--color-text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .category-tag {
-  flex-shrink: 0;
+  font-size: 10px;
 }
 
 .description {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-size: 12px;
-  color: var(--color-text-3);
   line-height: 1.6;
+  color: var(--color-text-3);
   min-height: 38px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .meta {
