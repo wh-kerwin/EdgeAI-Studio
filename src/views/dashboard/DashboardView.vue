@@ -29,36 +29,45 @@ const performanceStore = usePerformanceStore()
 const cacheInfo = ref<ModelCacheInfo | null>(null)
 const loadingCache = ref(false)
 
-const env = computed(() => appStore.env)
+const readyModels = computed(() => modelStore.records.filter((record) => record.status === 'READY'))
+const lastInference = computed(() => performanceStore.logs.find((log) => log.status === 'SUCCESS'))
+const stats = computed(() => performanceStore.overallStats)
 const backendLabel = computed(() => {
-  if (!env.value) return '检测中'
-  if (env.value.webgpu) return 'WebGPU'
-  if (env.value.wasm) return 'WASM'
-  return '不支持'
+  const env = appStore.env
+  if (!env) return '检测中'
+  if (env.webgpu) return 'WebGPU'
+  return env.wasm ? 'WASM' : '不可用'
 })
-const readyModels = computed(() => modelStore.records.filter((r) => r.status === 'READY').length)
-const failedLogs = computed(() => performanceStore.logs.filter((log) => log.status === 'FAILED').length)
 
 const latencyOption = computed((): EChartsOption => ({
+  backgroundColor: 'transparent',
+  grid: { left: 40, right: 12, top: 24, bottom: 24 },
   tooltip: { trigger: 'axis' },
-  grid: { left: 40, right: 16, top: 24, bottom: 28 },
   xAxis: {
     type: 'category',
-    data: [...performanceStore.logs]
-      .slice(-20)
+    data: performanceStore.logs
+      .slice(0, 20)
       .reverse()
-      .map((log) => formatDateTime(log.createdAt).slice(11)),
+      .map((log) => new Date(log.createdAt).toLocaleTimeString().slice(3)),
+    axisLabel: { color: '#86909c', fontSize: 10 },
+    axisLine: { lineStyle: { color: '#3a4454' } },
   },
-  yAxis: { type: 'value', name: 'ms' },
+  yAxis: {
+    type: 'value',
+    name: 'ms',
+    nameTextStyle: { color: '#86909c' },
+    axisLabel: { color: '#86909c' },
+    splitLine: { lineStyle: { color: 'rgba(128,128,128,0.15)' } },
+  },
   series: [
     {
       name: '推理耗时',
       type: 'line',
       smooth: true,
       showSymbol: false,
-      data: [...performanceStore.logs].slice(-20).reverse().map((log) => Math.round(log.duration)),
-      areaStyle: { opacity: 0.12 },
-      itemStyle: { color: '#4080ff' },
+      data: performanceStore.logs.slice(0, 20).reverse().map((log) => Math.round(log.duration)),
+      lineStyle: { color: '#4080ff', width: 2 },
+      areaStyle: { color: 'rgba(64,128,255,0.12)' },
     },
   ],
 }))
@@ -82,63 +91,85 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="dashboard-view">
+  <div class="dashboard">
     <header class="page-header">
       <div>
         <h1 class="page-title">Dashboard</h1>
-        <p class="page-subtitle">运行环境、模型状态与最近推理表现</p>
+        <p class="page-subtitle">浏览器端 AI 运行环境、模型与推理概况</p>
       </div>
-      <a-button :loading="appStore.detecting" @click="appStore.init(); loadCacheInfo()">
-        <template #icon><icon-eye /></template>
-        重新检测
+      <a-button type="outline" size="small" :loading="loadingCache" @click="loadCacheInfo">
+        刷新缓存信息
       </a-button>
     </header>
 
-    <a-row :gutter="[16, 16]">
-      <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard title="推理后端" :value="backendLabel" :hint="env?.wasmSimd ? 'SIMD 可用' : '无 SIMD'" accent="blue" />
-      </a-col>
-      <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard title="已就绪模型" :value="readyModels" hint="Worker 内驻留" accent="green" />
-      </a-col>
-      <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard
-          title="平均推理耗时"
-          :value="performanceStore.overallStats.avgLatency ? formatMs(performanceStore.overallStats.avgLatency) : '-'"
-          :hint="`共 ${performanceStore.overallStats.total} 次`"
-          accent="purple"
-        />
-      </a-col>
-      <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard
-          title="成功率"
-          :value="performanceStore.overallStats.total ? formatPercent(performanceStore.overallStats.successRate) : '-'"
-          :hint="failedLogs ? `${failedLogs} 次失败` : '无失败'"
-          accent="cyan"
-        />
-      </a-col>
-    </a-row>
+    <a-spin :loading="appStore.detecting" style="width: 100%">
+      <a-row :gutter="[16, 16]">
+        <a-col :xs="24" :sm="12" :lg="6">
+          <StatCard title="当前推理后端" :value="backendLabel" hint="优先 WebGPU，自动降级 WASM" accent="blue" />
+        </a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <StatCard
+            title="已就绪模型"
+            :value="readyModels.length"
+            :hint="`目录共 ${modelStore.definitions.length} 个可用模型`"
+            accent="green"
+          />
+        </a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <StatCard
+            title="累计推理任务"
+            :value="stats.total"
+            :hint="`成功率 ${formatPercent(stats.successRate)}`"
+            accent="purple"
+          />
+        </a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <StatCard
+            title="最近一次推理"
+            :value="lastInference ? formatMs(lastInference.duration) : '暂无'"
+            :hint="lastInference ? `${lastInference.taskType} · ${lastInference.backend.toUpperCase()}` : '等待首次推理'"
+            accent="orange"
+          />
+        </a-col>
+      </a-row>
+    </a-spin>
 
     <a-row :gutter="[16, 16]" class="section">
       <a-col :xs="24" :lg="10">
-        <a-card title="运行环境" class="panel">
-          <a-descriptions :column="1" size="small" bordered>
+        <a-card title="运行环境检测" class="panel">
+          <a-descriptions :column="1" bordered size="small">
             <a-descriptions-item label="WebGPU">
-              <a-tag :color="env?.webgpu ? 'green' : 'red'" size="small">{{ env?.webgpu ? '支持' : '不支持' }}</a-tag>
+              <a-tag :color="appStore.env?.webgpu ? 'green' : 'red'" size="small">
+                {{ appStore.env?.webgpu ? '支持' : '不支持' }}
+              </a-tag>
             </a-descriptions-item>
-            <a-descriptions-item label="WebAssembly">{{ env?.wasm ? '支持' : '不支持' }}</a-descriptions-item>
-            <a-descriptions-item label="WASM SIMD">{{ env?.wasmSimd ? '支持' : '不支持' }}</a-descriptions-item>
-            <a-descriptions-item label="多线程 WASM">
-              {{ env?.wasmThreads ? '可用' : '不可用（需跨源隔离）' }}
+            <a-descriptions-item label="WASM">
+              <a-tag :color="appStore.env?.wasm ? 'green' : 'red'" size="small">
+                {{ appStore.env?.wasm ? `支持（SIMD ${appStore.env?.wasmSimd ? '是' : '否'}）` : '不支持' }}
+              </a-tag>
             </a-descriptions-item>
-            <a-descriptions-item label="跨源隔离">{{ env?.crossOriginIsolated ? '已启用' : '未启用' }}</a-descriptions-item>
-            <a-descriptions-item label="GPU 适配器信息">
-              <span class="mono">{{ env?.gpuDescription ?? '未提供' }}</span>
-              <div class="hint">浏览器自述信息，不等同于真实硬件指标</div>
+            <a-descriptions-item label="WASM 多线程">
+              <a-tag :color="appStore.env?.wasmThreads ? 'green' : 'orange'" size="small">
+                {{ appStore.env?.wasmThreads ? '可用' : '不可用（需跨源隔离）' }}
+              </a-tag>
             </a-descriptions-item>
-            <a-descriptions-item label="估算内存 / 核心数">
-              {{ env?.deviceMemoryGB ?? '-' }} GB / {{ env?.hardwareConcurrency ?? '-' }} 核
-              <div class="hint">浏览器估算值，仅作参考</div>
+            <a-descriptions-item label="GPU 适配器">
+              <span class="mono">
+                {{ appStore.env?.gpuDescription || appStore.env?.adapterInfo?.vendor || '无法读取（浏览器限制）' }}
+              </span>
+            </a-descriptions-item>
+            <a-descriptions-item label="设备内存">
+              {{ appStore.env?.deviceMemoryGB ? `${appStore.env.deviceMemoryGB} GB（浏览器估算值）` : '未暴露' }}
+            </a-descriptions-item>
+            <a-descriptions-item label="逻辑核心">
+              {{ appStore.env?.hardwareConcurrency ?? '未暴露' }}（浏览器估算值）
+            </a-descriptions-item>
+            <a-descriptions-item label="安全上下文">
+              {{ appStore.env?.secureContext ? '是' : '否' }}
+            </a-descriptions-item>
+            <a-descriptions-item label="估算性能等级">
+              <a-tag size="small" color="arcoblue">{{ appStore.env?.estimatedLevel ?? '-' }}</a-tag>
+              <span class="hint">（估算值，不代表真实硬件指标）</span>
             </a-descriptions-item>
           </a-descriptions>
         </a-card>
@@ -146,58 +177,64 @@ onMounted(async () => {
 
       <a-col :xs="24" :lg="14">
         <a-card title="推理耗时趋势（最近 20 次）" class="panel">
-          <BaseChart :option="latencyOption" height="260px" />
+          <BaseChart v-if="performanceStore.logs.length" :option="latencyOption" height="260px" />
+          <a-empty v-else description="暂无推理记录，先去 Vision AI 跑一次识别吧" />
         </a-card>
       </a-col>
     </a-row>
 
     <a-row :gutter="[16, 16]" class="section">
-      <a-col :xs="24" :lg="12">
+      <a-col :xs="24" :lg="14">
         <a-card title="模型状态" class="panel">
-          <div v-if="!modelStore.records.length" class="hint">模型状态尚未同步</div>
-          <div v-for="record in modelStore.records" :key="record.definition.id" class="model-row">
-            <div class="model-row-main">
-              <span class="model-name">{{ record.definition.name }}</span>
-              <StatusTag :status="record.status" />
-              <a-tag v-if="record.backend" size="small" color="arcoblue">{{ record.backend.toUpperCase() }}</a-tag>
-            </div>
-            <div class="model-row-meta">
-              <span>{{ record.definition.sizeMB }}MB</span>
-              <span v-if="record.loadDurationMs">加载 {{ formatMs(record.loadDurationMs) }}</span>
-              <span>推理 {{ record.inferenceCount }} 次</span>
+          <div class="model-list">
+            <div v-for="record in modelStore.records" :key="record.definition.id" class="model-row">
+              <div class="model-row-main">
+                <span class="model-row-name">{{ record.definition.name }}</span>
+                <StatusTag :status="record.status" />
+              </div>
+              <div class="model-row-meta">
+                <span>{{ record.definition.category }}</span>
+                <span v-if="record.backend">后端 {{ record.backend.toUpperCase() }}</span>
+                <span v-if="record.inferenceCount">推理 {{ record.inferenceCount }} 次</span>
+              </div>
             </div>
           </div>
         </a-card>
       </a-col>
 
-      <a-col :xs="24" :lg="12">
-        <a-card title="模型缓存" class="panel">
-          <a-spin :loading="loadingCache" style="width: 100%">
-            <div class="cache-summary">
-              <span>缓存条目：{{ cacheInfo?.entryCount ?? 0 }}</span>
-              <span>站点占用：{{ formatBytes(cacheInfo?.usageBytes ?? 0) }}</span>
-              <span v-if="cacheInfo?.quotaBytes">配额：{{ formatBytes(cacheInfo.quotaBytes) }}</span>
-            </div>
-            <div class="cache-names">
-              <a-tag v-for="name in cacheInfo?.cacheNames ?? []" :key="name" size="small" color="gray">
-                {{ name }}
-              </a-tag>
-              <span v-if="!cacheInfo?.cacheNames.length" class="hint">暂无缓存</span>
-            </div>
-            <div class="hint">模型权重由 Transformers.js / WebLLM 缓存，数值为估算</div>
-          </a-spin>
+      <a-col :xs="24" :lg="10">
+        <a-card title="缓存与存储" class="panel">
+          <a-descriptions :column="1" size="small">
+            <a-descriptions-item label="缓存条目">
+              {{ cacheInfo?.entryCount ?? '-' }}
+            </a-descriptions-item>
+            <a-descriptions-item label="站点存储占用">
+              {{ cacheInfo ? formatBytes(cacheInfo.usageBytes) : '-' }}
+            </a-descriptions-item>
+            <a-descriptions-item label="存储配额">
+              {{ cacheInfo ? formatBytes(cacheInfo.quotaBytes) : '-' }}
+            </a-descriptions-item>
+            <a-descriptions-item label="缓存名称">
+              <div class="cache-names">
+                <a-tag v-for="name in cacheInfo?.cacheNames ?? []" :key="name" size="small" color="gray">
+                  {{ name.slice(0, 32) }}
+                </a-tag>
+                <span v-if="!cacheInfo?.cacheNames.length" class="hint">暂无模型缓存</span>
+              </div>
+            </a-descriptions-item>
+          </a-descriptions>
         </a-card>
       </a-col>
     </a-row>
 
-    <a-card title="最近推理记录" class="panel section">
+    <a-card title="最近运行任务" class="panel section">
       <a-table
-        :data="modelStore.history"
+        :data="modelStore.history.slice(0, 8)"
         :pagination="false"
         size="small"
         :columns="[
           { title: '模型', dataIndex: 'modelName' },
-          { title: '任务', dataIndex: 'taskType', width: 160 },
+          { title: '任务', dataIndex: 'taskType' },
           { title: '后端', dataIndex: 'backend', width: 100 },
           { title: '耗时', dataIndex: 'duration', width: 120 },
           { title: 'Top 结果', dataIndex: 'topLabel' },
@@ -224,8 +261,18 @@ onMounted(async () => {
           <div class="quick-card" @click="router.push({ name: 'image-detection' })">
             <icon-eye class="quick-icon" />
             <div>
-              <div class="quick-title">目标检测</div>
-              <div class="quick-desc">上传图片并绘制检测框</div>
+              <div class="quick-title">图片识别</div>
+              <div class="quick-desc">本地分类与目标检测</div>
+            </div>
+            <icon-arrow-right class="quick-arrow" />
+          </div>
+        </a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <div class="quick-card" @click="router.push({ name: 'camera-detection' })">
+            <icon-thunderbolt class="quick-icon" />
+            <div>
+              <div class="quick-title">摄像头识别</div>
+              <div class="quick-desc">实时推理与 FPS 统计</div>
             </div>
             <icon-arrow-right class="quick-arrow" />
           </div>
@@ -234,8 +281,8 @@ onMounted(async () => {
           <div class="quick-card" @click="router.push({ name: 'chat' })">
             <icon-message class="quick-icon" />
             <div>
-              <div class="quick-title">本地对话</div>
-              <div class="quick-desc">WebLLM 流式输出</div>
+              <div class="quick-title">本地大模型</div>
+              <div class="quick-desc">流式对话与工具调用</div>
             </div>
             <icon-arrow-right class="quick-arrow" />
           </div>
@@ -244,8 +291,8 @@ onMounted(async () => {
           <div class="quick-card" @click="router.push({ name: 'knowledge' })">
             <icon-book class="quick-icon" />
             <div>
-              <div class="quick-title">知识库问答</div>
-              <div class="quick-desc">文档解析与向量检索</div>
+              <div class="quick-title">知识库</div>
+              <div class="quick-desc">文档解析与 RAG 问答</div>
             </div>
             <icon-arrow-right class="quick-arrow" />
           </div>
@@ -254,8 +301,18 @@ onMounted(async () => {
           <div class="quick-card" @click="router.push({ name: 'performance' })">
             <icon-thunderbolt class="quick-icon" />
             <div>
-              <div class="quick-title">性能对比</div>
-              <div class="quick-desc">WebGPU vs WASM</div>
+              <div class="quick-title">性能监控</div>
+              <div class="quick-desc">后端对比与报告导出</div>
+            </div>
+            <icon-arrow-right class="quick-arrow" />
+          </div>
+        </a-col>
+        <a-col :xs="24" :sm="12" :lg="6">
+          <div class="quick-card" @click="router.push({ name: 'settings' })">
+            <icon-settings class="quick-icon" />
+            <div>
+              <div class="quick-title">系统设置</div>
+              <div class="quick-desc">后端、缓存与离线能力</div>
             </div>
             <icon-arrow-right class="quick-arrow" />
           </div>
@@ -266,6 +323,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
 .page-header {
   display: flex;
   align-items: flex-start;
@@ -278,6 +341,7 @@ onMounted(async () => {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
+  color: var(--color-text-1);
 }
 
 .page-subtitle {
@@ -294,18 +358,28 @@ onMounted(async () => {
   border-radius: 8px;
 }
 
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 320px;
+  overflow: auto;
+}
+
 .model-row {
-  padding: 6px 0;
-  border-bottom: 1px solid var(--color-border-1);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--color-fill-1);
 }
 
 .model-row-main {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.model-name {
+.model-row-name {
   font-size: 13px;
   color: var(--color-text-1);
 }
@@ -317,15 +391,6 @@ onMounted(async () => {
   margin-top: 4px;
   font-size: 11px;
   color: var(--color-text-3);
-}
-
-.cache-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--color-text-2);
 }
 
 .cache-names {
