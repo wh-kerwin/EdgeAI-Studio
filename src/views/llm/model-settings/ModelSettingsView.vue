@@ -17,7 +17,7 @@ const loadingIds = ref<Record<string, boolean>>({})
 const llmModels = computed(() => modelStore.definitions.filter((m) => m.category === 'llm'))
 const toolDefinitions = computed(() => chatStore.toolDefinitions)
 
-async function load(modelId: string): Promise<void> {
+async function load(modelId: string) {
   loadingIds.value = { ...loadingIds.value, [modelId]: true }
   try {
     await chatStore.loadModel(modelId)
@@ -29,7 +29,7 @@ async function load(modelId: string): Promise<void> {
   }
 }
 
-async function unload(): Promise<void> {
+async function unload() {
   await chatStore.unloadModel()
   Message.success('模型已卸载')
 }
@@ -53,13 +53,17 @@ function toolOf(record: unknown): ToolDefinition {
     <header class="page-header">
       <div>
         <h1 class="page-title">LLM 模型管理</h1>
-        <p class="page-subtitle">WebLLM 模型下载、加载与卸载；模型运行在主线程引擎中</p>
+        <p class="page-subtitle">本地大模型下载、加载、切换与卸载（WebLLM）</p>
       </div>
-      <a-button size="small" @click="router.push({ name: 'chat' })">
+      <a-button type="text" size="small" @click="router.push({ name: 'chat' })">
         <template #icon><icon-arrow-left /></template>
         返回对话
       </a-button>
     </header>
+
+    <a-alert type="info" class="alert">
+      本地 LLM 需要 WebGPU 支持与足够的显存 / 内存；首次下载模型需要网络，之后可离线运行。
+    </a-alert>
 
     <a-row :gutter="[16, 16]">
       <a-col v-for="model in llmModels" :key="model.id" :xs="24" :md="12" :xl="8">
@@ -68,45 +72,41 @@ function toolOf(record: unknown): ToolDefinition {
             <span class="model-name">{{ model.name }}</span>
             <StatusTag :status="chatStore.llmStatus[model.id] ?? 'NOT_LOADED'" />
           </div>
-
           <p class="description">{{ model.description }}</p>
-
           <div class="meta">
             <span>{{ formatBytes(model.sizeMB * 1024 * 1024) }}</span>
-            <span>{{ model.license }}</span>
             <span>{{ model.repo }}</span>
+            <span>{{ model.license }}</span>
           </div>
 
           <a-progress
-            v-if="chatStore.llmStatus[model.id] === 'LOADING' && chatStore.llmProgress"
+            v-if="chatStore.llmProgress && chatStore.llmStatus[model.id] === 'LOADING'"
             :percent="chatStore.llmProgress.progress / 100"
             size="small"
           />
-          <div v-if="chatStore.llmStatus[model.id] === 'LOADING'" class="progress-text">
-            {{ chatStore.llmProgress?.status }}
+          <div
+            v-if="chatStore.llmProgress && chatStore.llmStatus[model.id] === 'LOADING'"
+            class="progress-text"
+          >
+            {{ chatStore.llmProgress.status }}
           </div>
 
           <div class="actions">
             <a-button
+              v-if="chatStore.llmStatus[model.id] !== 'READY'"
               type="primary"
               size="small"
               :loading="loadingIds[model.id]"
-              :disabled="chatStore.llmStatus[model.id] === 'LOADING'"
               @click="load(model.id)"
             >
               <template #icon><icon-download /></template>
-              加载
+              下载并加载
             </a-button>
-            <a-button
-              v-if="chatStore.loadedModelId === model.repo"
-              size="small"
-              status="danger"
-              @click="unload"
-            >
+            <a-button v-else size="small" status="danger" @click="unload">
               <template #icon><icon-pause-circle /></template>
               卸载
             </a-button>
-            <a-link class="repo-link" :href="`https://huggingface.co/${model.repo}`" target="_blank">
+            <a-link :href="`https://huggingface.co/${model.repo}`" target="_blank" class="repo-link">
               模型主页
             </a-link>
           </div>
@@ -139,8 +139,7 @@ function toolOf(record: unknown): ToolDefinition {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .page-title {
@@ -153,6 +152,10 @@ function toolOf(record: unknown): ToolDefinition {
   margin: 4px 0 0;
   font-size: 12px;
   color: var(--color-text-3);
+}
+
+.alert {
+  margin-bottom: 14px;
 }
 
 .model-card {
