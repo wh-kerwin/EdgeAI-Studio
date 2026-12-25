@@ -25,125 +25,136 @@ const intervalMs = ref(500)
 const minScore = ref(0.35)
 const selectedModelId = ref('detr-resnet-50')
 const selectedBackend = ref<BackendType | 'auto'>('auto')
-
-let timer: ReturnType<typeof setTimeout> | null = null
-let inferenceRunning = false
-
-const visionModels = computed(() => modelStore.definitions.filter((m) => m.category === 'vision'))
+const permissionDenied = ref(false)
 const frameCount = ref(0)
 
-function ensureModel(): string | null {
-  if (!selectedModelId.value) {
-    Message.warning('请选择模型')
-    return null
-  }
-  return selectedModelId.value
-}
+let timer: ReturnType<typeof setTimeout> | null = null
+let loopRunning = false
 
-async function start(): Promise<void> {
-  if (starting.value) return
-  const modelId = ensureModel()
-  if (!modelId) return
+const visionModels = computed(() => modelStore.definitions.filter((m) => m.category === 'vision'))
+const visibleItems = computed(() => items.value.filter((item) => item.score >= minScore.value))
+
+async function start() {
+  if (active.value || starting.value) return
   starting.value = true
+  permissionDenied.value = false
   try {
-    if (modelStore.getStatus(modelId) !== 'READY') {
-      await modelStore.loadModel(modelId, selectedBackend.value)
+    const definition = modelStore.definitions.find((m) => m.id === selectedModelId.value)
+    if (definition && modelStore.getStatus(definition.id) !== 'READY') {
+      await modelStore.loadModel(definition.id, selectedBackend.value)
     }
-    const media = await navigator.mediaDevices.getUserMedia({
+    stream.value = await navigator.mediaDevices.getUserMedia({
       video: { width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     })
-    stream.value = media
     const video = videoRef.value
-    if (!video) return
-    video.srcObject = media
+    if (!video) throw new Error('视频元素未就绪')
+    video.srcObject = stream.value
     await video.play()
     active.value = true
-    await loadSettings()
-    scheduleNext()
+    loopRunning = true
+    void loop()
   } catch (error) {
-    Message.error(error instanceof Error ? error.message : '无法访问摄像头')
-    stop()
+    const message = error instanceof Error ? error.message : '摄像头开启失败'
+    if (/not allowed|denied|permission/i.test(message)) permissionDenied.value = true
+    Message.error(message)
+    stopTracks()
   } finally {
     starting.value = false
   }
 }
 
-function stop(): void {
+function stop() {
+  loopRunning = false
   if (timer) {
     clearTimeout(timer)
     timer = null
   }
+  stopTracks()
   active.value = false
-n  stream.value?.getTracks().forEach((track) => track.stop())
-  stream.value = null
-  if (videoRef.value) videoRef.value.srcObject = null
+  if (canvasRef.value) {
+    const ctx = canvasRef.value.getContext('2d')
+    ctx?.clearRect(0, 0, canvasRef.value.width, canvasRef.value.height)
+  }
   items.value = []
   labels.value = []
+  fps.value = 0
+  duration.value = 0
+  frameCount.value = 0
 }
 
-function scheduleNext(): void {
-  if (!active.value) return
-  timer = setTimeout(() => void inferOnce(), intervalMs.value)
+function stopTracks() {
+  stream.value?.getTracks().forEach((track) => track.stop())
+  stream.value = null
+  if (videoRef.value) videoRef.value.srcObject = null
 }
 
-async function inferOnce(): Promise<void> {
-  const video = videoRef.value
-  if (!video || inferenceRunning || !active.value) return
-  inferenceRunning = true
-  try {
-    const blob = await captureVideoFrame(video)
-    const modelId = selectedModelId.value
-    const prediction = await modelServicePredict(modelId, blob)
-    frameCount.value += 1
-    duration.value = prediction.duration
-    fps.value = prediction.duration > 0 ? 1000 / prediction.duration : 0
-
-    if (prediction.output.kind === 'detection') {
-      items.value = (prediction.output as DetectionOutput).items
-      labels.value = []
-      drawOverlay()
-    } else if (prediction.output.kind === 'classification') {
-      const classification = (prediction.output as ClassificationOutput).items
-      labels.value = classification.slice(0, 3).map((item) => `${item.label} ${(item.score * 100).toFixed(0)}%`)
-      items.value = []
-      drawOverlay()
+async function loop() {
+  while (loopRunning) {
+    const startedAt = performance.now()
+    try {
+      await inferOnce()
+    } catch (error) {
+      if (error instanceof Error && /aborted|unload/i.test(error.message)) {
+        // 模型切换中，跳过本轮
+      } else {
+        console.warn('实时推理失败', error)
+      }
     }
-  } catch (error) {
-    Message.error(error instanceof Error ? error.message : '推理失败')
-  } finally {
-    inferenceRunning = false
-    scheduleNext()
+    const elapsed = performance.now() - startedAt
+    // 按需采样：固定间隔调度，避免推理任务堆积
+    const wait = Math.max(0, intervalMs.value - elapsed)
+    await new Promise((resolve) => {
+      timer = setTimeout(resolve, wait)
+    })
   }
 }
 
-async function modelServicePredict(modelId: string, blob: Blob) {
-  return modelStore.predictImage(modelId, blob)
+async function inferOnce() {
+  const video = videoRef.value
+  if (!video || video.readyState < 2) return
+  const blob = await captureVideoFrame(video, 640)
+  const prediction = await modelServicePredict(blob)
+  if (!prediction) return
+
+  frameCount.value += 1
+  duration.value = prediction.duration
+  fps.value = prediction.duration > 0 ? 1000 / prediction.duration : 0
+
+  if (prediction.output.kind === 'detection') {
+    items.value = (prediction.output as DetectionOutput).items
+    labels.value = []
+    drawOverlay()
+  } else if (prediction.output.kind === 'classification') {
+    const classification = (prediction.output as ClassificationOutput).items
+    labels.value = classification.slice(0, 3).map((item) => `${item.label} ${(item.score * 100).toFixed(0)}%`)
+    items.value = []
+    drawOverlay()
+  }
 }
 
-function drawOverlay(): void {
+async function modelServicePredict(blob: Blob) {
+  return modelStore.predictImage(selectedModelId.value, blob, 'camera')
+}
+
+function drawOverlay() {
   const video = videoRef.value
   const canvas = canvasRef.value
   if (!video || !canvas) return
-  const width = video.videoWidth || 1280
-  const height = video.videoHeight || 720
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width
-    canvas.height = height
+  if (canvas.width !== video.videoWidth) {
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
   }
-  drawDetections(canvas, items.value, { minScore: minScore.value })
+  drawDetections(canvas, visibleItems.value, { minScore: minScore.value })
 }
 
-async function loadSettings(): Promise<void> {
-  intervalMs.value = appStore.settings.cameraIntervalMs
-}
+onBeforeUnmount(() => {
+  stop()
+})
 
-function applyInterval(value: number | number[]): void {
-  intervalMs.value = Array.isArray(value) ? (value[0] ?? 500) : value
-  if (active.value) scheduleNext()
+async function applyInterval() {
+  appStore.updateSettings({ cameraIntervalMs: intervalMs.value })
 }
-
-onBeforeUnmount(stop)
 </script>
 
 <template>
@@ -151,76 +162,89 @@ onBeforeUnmount(stop)
     <header class="page-header">
       <div>
         <h1 class="page-title">摄像头实时识别</h1>
-        <p class="page-subtitle">按固定间隔采样推理，帧率与耗时仅作参考，非真实渲染帧率</p>
-      </div>
-      <div class="controls">
-        <a-select v-model="selectedModelId" size="small" :style="{ width: '200px' }">
-          <a-option v-for="model in visionModels" :key="model.id" :value="model.id">{{ model.name }}</a-option>
-        </a-select>
-        <a-select v-model="selectedBackend" size="small" :style="{ width: '120px' }">
-          <a-option value="auto">自动后端</a-option>
-          <a-option value="webgpu">WebGPU</a-option>
-          <a-option value="wasm">WASM</a-option>
-        </a-select>
-        <a-button v-if="!active" type="primary" :loading="starting" @click="start">
-          <template #icon><icon-camera /></template>
-          开启摄像头
-        </a-button>
-        <a-button v-else status="danger" @click="stop">
-          <template #icon><icon-pause-circle /></template>
-          停止
-        </a-button>
+        <p class="page-subtitle">按需采样推理，避免任务堆积；离开页面会自动释放摄像头</p>
       </div>
     </header>
 
+    <a-alert v-if="permissionDenied" type="error" class="alert">
+      摄像头权限被拒绝，请在浏览器地址栏允许摄像头访问后重试。
+    </a-alert>
+
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :lg="16">
-        <a-card class="panel">
-          <div class="video-wrap">
-            <video ref="videoRef" class="video" playsinline muted></video>
-            <canvas ref="canvasRef" class="overlay"></canvas>
+        <a-card class="panel" title="实时画面">
+          <div class="video-wrapper">
+            <video ref="videoRef" class="video" muted playsinline />
+            <canvas ref="canvasRef" class="overlay" />
+            <div v-if="!active" class="placeholder">
+              <div class="placeholder-title">摄像头未开启</div>
+              <div class="placeholder-hint">点击右下角「开启摄像头」开始实时识别</div>
+            </div>
+            <div class="video-stats">
+              <span>FPS {{ fps.toFixed(1) }}</span>
+              <span>推理 {{ formatMs(duration) }}</span>
+              <span>帧数 {{ frameCount }}</span>
+            </div>
           </div>
+
+          <div class="controls">
+            <a-select v-model="selectedModelId" size="small" style="width: 200px" :disabled="active">
+              <a-option v-for="model in visionModels" :key="model.id" :value="model.id">
+                {{ model.name }}
+              </a-option>
+            </a-select>
+            <a-select v-model="selectedBackend" size="small" style="width: 110px" :disabled="active">
+              <a-option value="auto">自动后端</a-option>
+              <a-option value="webgpu">WebGPU</a-option>
+              <a-option value="wasm">WASM</a-option>
+            </a-select>
+            <a-button v-if="!active" type="primary" size="small" :loading="starting" @click="start">
+              开启摄像头
+            </a-button>
+            <a-button v-else status="danger" size="small" @click="stop">停止</a-button>
+          </div>
+
           <div class="settings">
-            <span class="setting-label">采样间隔</span>
-            <a-slider :model-value="intervalMs" :min="100" :max="2000" :step="100" :style="{ flex: 1 }" @change="applyInterval" />
-            <span class="setting-value">{{ intervalMs }} ms</span>
-            <span class="setting-label">置信度</span>
-            <a-slider v-model="minScore" :min="0" :max="1" :step="0.05" :style="{ flex: 1 }" @change="drawOverlay" />
-            <span class="setting-value">{{ minScore.toFixed(2) }}</span>
+            <div class="setting-row">
+              <span class="setting-label">采样间隔</span>
+              <a-slider
+                v-model="intervalMs"
+                :min="100"
+                :max="2000"
+                :step="100"
+                style="width: 180px"
+                @change="applyInterval"
+              />
+              <span class="setting-value">{{ intervalMs }} ms</span>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">置信度阈值</span>
+              <a-slider v-model="minScore" :min="0" :max="0.9" :step="0.05" style="width: 180px" />
+              <span class="setting-value">{{ minScore.toFixed(2) }}</span>
+            </div>
           </div>
-          <div class="hint">页面关闭或离开时自动释放摄像头；推理在 Worker 中执行</div>
+
+          <a-progress
+            v-if="modelStore.progress[selectedModelId]"
+            :percent="modelStore.progress[selectedModelId]!.progress / 100"
+            size="small"
+          />
         </a-card>
       </a-col>
 
       <a-col :xs="24" :lg="8">
-        <a-card title="实时指标" class="panel">
-          <a-row :gutter="[12, 12]">
-            <a-col :span="12">
-              <a-statistic title="单帧耗时" :value="formatMs(duration)" />
-            </a-col>
-            <a-col :span="12">
-              <a-statistic title="推理 FPS" :value="fps.toFixed(1)" />
-            </a-col>
-            <a-col :span="12">
-              <a-statistic title="已推理帧数" :value="frameCount" />
-            </a-col>
-            <a-col :span="12">
-              <a-statistic title="检测目标数" :value="items.filter((item) => item.score >= minScore).length" />
-            </a-col>
-          </a-row>
-          <div v-if="labels.length" class="label-list section">
+        <a-card class="panel" title="识别结果">
+          <div v-if="labels.length" class="label-list">
             <div v-for="label in labels" :key="label" class="label-row">{{ label }}</div>
+            <div class="hint">当前为分类模型，仅输出类别概率</div>
           </div>
-          <div v-else-if="!items.length" class="hint section">暂无识别结果</div>
-        </a-card>
-
-        <a-card v-if="items.length" title="目标列表" class="panel section">
-          <div class="item-list">
-            <div v-for="(item, index) in items.filter((i) => i.score >= minScore)" :key="`${item.label}-${index}`" class="item-row">
+          <div v-else-if="visibleItems.length" class="item-list">
+            <div v-for="(item, index) in visibleItems" :key="`${item.label}-${index}`" class="item-row">
               <span class="item-label">{{ item.label }}</span>
               <span class="item-score">{{ (item.score * 100).toFixed(0) }}%</span>
             </div>
           </div>
+          <a-empty v-else :description="active ? '等待识别结果' : '开启摄像头后显示结果'" />
         </a-card>
       </a-col>
     </a-row>
@@ -229,10 +253,6 @@ onBeforeUnmount(stop)
 
 <style scoped>
 .page-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
   margin-bottom: 16px;
 }
 
@@ -248,41 +268,91 @@ onBeforeUnmount(stop)
   color: var(--color-text-3);
 }
 
-.controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+.alert {
+  margin-bottom: 12px;
 }
 
 .panel {
   border-radius: 8px;
 }
 
-.video-wrap {
+.video-wrapper {
   position: relative;
   border-radius: 8px;
+  background: #000;
   overflow: hidden;
-  background: #0b0f14;
-  min-height: 240px;
+  aspect-ratio: 16 / 9;
 }
 
-.video,
-.overlay {
+.video {
   width: 100%;
+  height: 100%;
+  object-fit: contain;
   display: block;
 }
 
 .overlay {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
+}
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--color-fill-1);
+}
+
+.placeholder-title {
+  font-size: 13px;
+  color: var(--color-text-2);
+}
+
+.placeholder-hint {
+  font-size: 11px;
+  color: var(--color-text-4);
+}
+
+.video-stats {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: flex;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 55%);
+  font-size: 11px;
+  color: #e8e8e8;
+  font-variant-numeric: tabular-nums;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .settings {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.setting-row {
+  display: flex;
   align-items: center;
   gap: 10px;
-  margin: 12px 0 6px;
 }
 
 .setting-label {
