@@ -50,7 +50,7 @@ export function chunkText(text: string, options: ChunkOptions = {}): string[] {
       sentenceChunks.forEach((chunk) => chunks.push(chunk))
       continue
     }
-    if (current.length + piece.length + 2 > chunkSize) push()
+    if ((current.length + piece.length + 2) > chunkSize) push()
     current = current ? `${current}\n\n${piece}` : piece
   }
   push()
