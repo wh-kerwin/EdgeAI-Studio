@@ -24,13 +24,7 @@ describe('TaskScheduler', () => {
 
   it('任务失败记录错误并继续调度后续任务', async () => {
     const scheduler = new TaskScheduler(1)
-    const failing = () =>
-      scheduler.submit(
-        async () => {
-          throw new Error('boom')
-        },
-        { type: 'failing' },
-      )
+    const failing = () => scheduler.submit(async () => { throw new Error('boom') }, { type: 'failing' })
     const succeeding = () => scheduler.submit(async () => 'ok', { type: 'ok' })
 
     await expect(failing()).rejects.toThrow('boom')
