@@ -27,28 +27,17 @@ const filtered = computed(() =>
   modelStore.definitions.filter((model) => category.value === 'all' || model.category === category.value),
 )
 
-onMounted(async () => {
-  await modelStore.refreshStatus()
-  embeddingLoaded.value = await modelService.isEmbeddingLoaded()
-})
+const readyCount = computed(() => modelStore.records.filter((r) => r.status === 'READY').length)
 
 function recordOf(model: ModelDefinition): ModelRecord | undefined {
-  if (model.category === 'vision') return modelStore.getRecord(model.id)
-  if (model.category === 'embedding') {
-    return {
-      definition: model,
-      status: embeddingLoaded.value ? 'READY' : 'NOT_LOADED',
-      backend: embeddingLoaded.value ? 'webgpu' : null,
-      inferenceCount: 0,
-    }
-  }
+  const record = modelStore.getRecord(model.id)
+  if (record) return record
   if (model.category === 'llm') {
-    return {
-      definition: model,
-      status: chatStore.llmStatus[model.id] ?? (chatStore.loadedModelId === model.repo ? 'READY' : 'NOT_LOADED'),
-      backend: chatStore.isModelReady ? 'webgpu' : null,
-      inferenceCount: 0,
-    }
+    const status = chatStore.llmStatus[model.id]
+    if (status) return { definition: model, status, backend: 'webgpu', inferenceCount: 0 }
+  }
+  if (model.category === 'embedding' && embeddingLoaded.value) {
+    return { definition: model, status: 'READY', backend: null, inferenceCount: 0 }
   }
   return undefined
 }
@@ -57,34 +46,40 @@ async function onLoad(model: ModelDefinition, backend?: 'webgpu' | 'wasm') {
   loadingIds.value = { ...loadingIds.value, [model.id]: true }
   try {
     await modelStore.loadModel(model.id, backend ?? 'auto')
-    if (model.category === 'embedding') embeddingLoaded.value = await modelService.isEmbeddingLoaded()
-    Message.success(`已加载 ${model.name}`)
+    if (model.category === 'embedding') embeddingLoaded.value = true
+    Message.success(`${model.name} 加载完成`)
   } catch (error) {
-    Message.error(error instanceof Error ? error.message : '加载失败')
+    Message.error(error instanceof Error ? error.message : '模型加载失败')
   } finally {
     loadingIds.value = { ...loadingIds.value, [model.id]: false }
   }
 }
 
 async function onUnload(model: ModelDefinition) {
-  loadingIds.value = { ...loadingIds.value, [model.id]: true }
   try {
     await modelStore.unloadModel(model.id)
     if (model.category === 'embedding') embeddingLoaded.value = false
-    Message.success(`已卸载 ${model.name}`)
+    Message.success(`${model.name} 已卸载`)
   } catch (error) {
     Message.error(error instanceof Error ? error.message : '卸载失败')
-  } finally {
-    loadingIds.value = { ...loadingIds.value, [model.id]: false }
   }
 }
+
+onMounted(async () => {
+  await modelStore.refreshStatus()
+  embeddingLoaded.value = await modelService.isEmbeddingLoaded()
+})
 </script>
 
 <template>
-  <div class="model-hub-view">
+  <div class="model-hub">
     <header class="page-header">
-      <h1 class="page-title">Model Hub</h1>
-      <p class="page-subtitle">模型目录与生命周期管理：下载、加载、切换后端、卸载</p>
+      <div>
+        <h1 class="page-title">Model Hub</h1>
+        <p class="page-subtitle">
+          模型加载、卸载、后端切换与运行状态（已就绪 {{ readyCount }} 个）
+        </p>
+      </div>
     </header>
 
     <a-radio-group v-model="category" type="button" size="small" class="filter">
