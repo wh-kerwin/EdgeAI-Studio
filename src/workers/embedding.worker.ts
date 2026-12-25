@@ -15,7 +15,8 @@ let adapter: TransformersAdapter | null = null
 const api: EmbeddingWorkerApi = {
   async load(backend, onProgress) {
     const definition = getEmbeddingModel()
-    const device: BackendType | 'auto' = backend === 'auto' ? 'auto' : backend
+    const device: BackendType | 'auto' =
+      backend === 'auto' ? 'auto' : backend
     adapter = new TransformersAdapter(definition)
     await adapter.init({ backend: device, onProgress })
     await adapter.loadModel(definition, { backend: device, onProgress })
