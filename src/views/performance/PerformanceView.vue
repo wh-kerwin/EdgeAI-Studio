@@ -5,7 +5,7 @@ import { Message } from '@arco-design/web-vue'
 import { IconExport, IconDelete, IconSelectAll } from '@arco-design/web-vue/es/icon'
 import { usePerformanceStore } from '@/stores/performance'
 import { useModelStore } from '@/stores/model'
-import type { BackendType, InferenceTaskType } from '@/types/inference'
+import type { BackendType, InferenceLog, InferenceTaskType } from '@/types/inference'
 import { compressImageBlob } from '@/utils/image'
 import { formatDateTime, formatMs, formatPercent } from '@/utils/format'
 import BaseChart from '@/components/charts/BaseChart.vue'
@@ -26,60 +26,98 @@ const filteredLogs = computed(() =>
     : performanceStore.logs.filter((log) => log.backend === backendFilter.value),
 )
 
-const latencyOption = computed((): EChartsOption => ({
-  tooltip: { trigger: 'axis' },
-  grid: { left: 40, right: 16, top: 24, bottom: 28 },
-  xAxis: {
-    type: 'category',
-    data: [...performanceStore.logs].slice(-30).reverse().map((log) => formatDateTime(log.createdAt).slice(11)),
-  },
-  yAxis: { type: 'value', name: 'ms' },
-  series: [
-    {
-      name: '耗时',
-      type: 'line',
-      smooth: true,
-      showSymbol: false,
-      data: [...performanceStore.logs].slice(-30).reverse().map((log) => Math.round(log.duration)),
-      itemStyle: { color: '#4080ff' },
-      areaStyle: { opacity: 0.1 },
-    },
-  ],
-}))
+const visionModels = computed(() => modelStore.definitions.filter((m) => m.category === 'vision'))
 
-const backendOption = computed((): EChartsOption => ({
-  tooltip: { trigger: 'axis' },
-  grid: { left: 40, right: 16, top: 24, bottom: 28 },
-  xAxis: { type: 'category', data: ['WebGPU', 'WASM'] },
-  yAxis: { type: 'value', name: 'ms' },
-  series: [
-    {
-      name: '平均耗时',
-      type: 'bar',
-      barWidth: 36,
-      data: [performanceStore.webgpuStats.avgLatency, performanceStore.wasmStats.avgLatency],
-      itemStyle: { color: '#4080ff' },
+const latencyOption = computed((): EChartsOption => {
+  const logs = filteredLogs.value.slice(0, 40).reverse()
+  return {
+    backgroundColor: 'transparent',
+    grid: { left: 44, right: 16, top: 24, bottom: 28 },
+    tooltip: { trigger: 'axis' },
+    xAxis: {
+      type: 'category',
+      data: logs.map((log) => formatDateTime(log.createdAt).slice(11)),
+      axisLabel: { color: '#86909c', fontSize: 9 },
+      axisLine: { lineStyle: { color: '#3a4454' } },
     },
-  ],
-}))
-
-onMounted(async () => {
-  await performanceStore.init()
-  await modelStore.refreshStatus()
+    yAxis: {
+      type: 'value',
+      name: 'ms',
+      nameTextStyle: { color: '#86909c' },
+      axisLabel: { color: '#86909c' },
+      splitLine: { lineStyle: { color: 'rgba(128,128,128,0.12)' } },
+    },
+    series: [
+      {
+        name: '耗时',
+        type: 'line',
+        smooth: true,
+        showSymbol: false,
+        data: logs.map((log) => Math.round(log.duration)),
+        lineStyle: { color: '#4080ff', width: 2 },
+        areaStyle: { color: 'rgba(64,128,255,0.10)' },
+      },
+    ],
+  }
 })
 
-async function clearLogs(): Promise<void> {
+const backendOption = computed((): EChartsOption => {
+  const groups: Array<{ label: string; data: number[] }> = [
+    { label: '平均耗时', data: [performanceStore.webgpuStats.avgLatency, performanceStore.wasmStats.avgLatency] },
+    { label: 'P95', data: [performanceStore.webgpuStats.p95Latency, performanceStore.wasmStats.p95Latency] },
+  ]
+  return {
+    backgroundColor: 'transparent',
+    grid: { left: 44, right: 16, top: 32, bottom: 24 },
+    tooltip: { trigger: 'axis' },
+    legend: { textStyle: { color: '#86909c' }, top: 0 },
+    xAxis: {
+      type: 'category',
+      data: ['WebGPU', 'WASM'],
+      axisLabel: { color: '#86909c' },
+      axisLine: { lineStyle: { color: '#3a4454' } },
+    },
+    yAxis: {
+      type: 'value',
+      name: 'ms',
+      nameTextStyle: { color: '#86909c' },
+      axisLabel: { color: '#86909c' },
+      splitLine: { lineStyle: { color: 'rgba(128,128,128,0.12)' } },
+    },
+    series: groups.map((group, index) => ({
+      name: group.label,
+      type: 'bar',
+      barWidth: 18,
+      data: group.data,
+      itemStyle: { color: index === 0 ? '#4080ff' : '#0fc6c2', borderRadius: [3, 3, 0, 0] },
+    })),
+  }
+})
+
+function taskLabel(taskType: InferenceTaskType): string {
+  const labels: Record<InferenceTaskType, string> = {
+    'image-classification': '图片分类',
+    'object-detection': '目标检测',
+    'text-embedding': '文本向量化',
+    chat: 'LLM 生成',
+    'rag-answer': 'RAG 问答',
+    benchmark: '后端对比',
+  }
+  return labels[taskType] ?? taskType
+}
+
+async function clearLogs() {
   await performanceStore.clear()
   Message.success('已清空推理日志')
 }
 
-async function exportReport(): Promise<void> {
+async function exportReport() {
   await performanceStore.exportReport()
 }
 
 let selectedFile: File | null = null
 
-async function runBenchmark(): Promise<void> {
+async function runBenchmark() {
   if (!selectedFile) {
     Message.warning('请先选择测试图片')
     return
@@ -96,12 +134,19 @@ async function runBenchmark(): Promise<void> {
   }
 }
 
-function onFileChange(event: Event): void {
+function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   selectedFile = input.files?.[0] ?? null
-  if (selectedFile) Message.info(`已选择 ${selectedFile.name}`)
   input.value = ''
 }
+
+function rowOf(record: unknown): InferenceLog {
+  return record as InferenceLog
+}
+
+onMounted(async () => {
+  await performanceStore.init()
+})
 </script>
 
 <template>
@@ -128,62 +173,54 @@ function onFileChange(event: Event): void {
         <StatCard title="累计推理" :value="performanceStore.overallStats.total" accent="blue" />
       </a-col>
       <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard
-          title="平均耗时"
-          :value="performanceStore.overallStats.avgLatency ? formatMs(performanceStore.overallStats.avgLatency) : '-'"
-          accent="purple"
-        />
+        <StatCard title="成功率" :value="formatPercent(performanceStore.overallStats.successRate)" accent="green" />
       </a-col>
       <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard
-          title="P95 耗时"
-          :value="performanceStore.overallStats.p95Latency ? formatMs(performanceStore.overallStats.p95Latency) : '-'"
-          accent="orange"
-        />
+        <StatCard title="平均耗时" :value="formatMs(performanceStore.overallStats.avgLatency)" accent="purple" />
       </a-col>
       <a-col :xs="24" :sm="12" :lg="6">
-        <StatCard
-          title="成功率"
-          :value="performanceStore.overallStats.total ? formatPercent(performanceStore.overallStats.successRate) : '-'"
-          accent="cyan"
-        />
+        <StatCard title="P95 耗时" :value="formatMs(performanceStore.overallStats.p95Latency)" accent="orange" />
       </a-col>
     </a-row>
 
     <a-row :gutter="[16, 16]" class="section">
-      <a-col :xs="24" :lg="14">
-        <a-card title="推理耗时趋势（最近 30 次）" class="panel">
-          <BaseChart :option="latencyOption" height="280px" />
+      <a-col :xs="24" :lg="12">
+        <a-card class="panel" title="推理耗时趋势">
+          <div class="filter">
+            <a-radio-group v-model="backendFilter" type="button" size="small">
+              <a-radio value="all">全部</a-radio>
+              <a-radio value="webgpu">WebGPU</a-radio>
+              <a-radio value="wasm">WASM</a-radio>
+            </a-radio-group>
+          </div>
+          <BaseChart v-if="filteredLogs.length" :option="latencyOption" height="280px" />
+          <a-empty v-else description="暂无推理记录" />
         </a-card>
       </a-col>
-      <a-col :xs="24" :lg="10">
-        <a-card title="后端平均耗时对比" class="panel">
-          <BaseChart :option="backendOption" height="280px" />
+
+      <a-col :xs="24" :lg="12">
+        <a-card class="panel" title="后端性能对比（WebGPU vs WASM）">
+          <BaseChart v-if="performanceStore.webgpuStats.total || performanceStore.wasmStats.total" :option="backendOption" height="280px" />
+          <a-empty v-else description="分别在两种后端运行同一模型后显示对比" />
           <div class="note">
-            仅统计已有日志中的成功推理；样本数不同时结果可能偏差。建议使用下方对比测试获取同条件数据。
+            对比必须使用同一模型与同一输入，并在相同测试条件下采集；不同设备之间结果不可直接比较。
           </div>
         </a-card>
       </a-col>
     </a-row>
 
-    <a-card title="后端对比测试" class="panel section">
+    <a-card class="panel section" title="后端对比测试">
       <div class="benchmark">
-        <a-select v-model="benchmarkModelId" size="small" :style="{ width: '220px' }">
-          <a-option
-            v-for="model in modelStore.definitions.filter((m) => m.category === 'vision')"
-            :key="model.id"
-            :value="model.id"
-          >
-            {{ model.name }}
-          </a-option>
+        <a-select v-model="benchmarkModelId" size="small" style="width: 200px">
+          <a-option v-for="model in visionModels" :key="model.id" :value="model.id">{{ model.name }}</a-option>
         </a-select>
-        <span class="samples">样本数</span>
-        <a-input-number v-model="samples" :min="1" :max="20" size="small" />
         <input ref="fileInput" type="file" accept="image/*" hidden @change="onFileChange" />
         <a-button size="small" @click="fileInput?.click()">
           <template #icon><icon-select-all /></template>
           选择测试图片
         </a-button>
+        <span class="samples">样本数</span>
+        <a-input-number v-model="samples" :min="1" :max="10" size="small" style="width: 90px" />
         <a-button type="primary" size="small" :loading="runningBenchmark" @click="runBenchmark">
           开始对比
         </a-button>
@@ -193,42 +230,38 @@ function onFileChange(event: Event): void {
         <div v-for="point in modelStore.benchmarkResult" :key="point.backend" class="point">
           <span class="point-backend">{{ point.backend.toUpperCase() }}</span>
           <span class="point-value">平均 {{ formatMs(point.avgDuration) }}</span>
-          <span class="point-range">{{ formatMs(point.min) }} ~ {{ formatMs(point.max) }}</span>
-          <span class="point-samples">samples={{ point.samples }}</span>
+          <span class="point-range">
+            最小 {{ formatMs(point.min) }} / 最大 {{ formatMs(point.max) }}
+          </span>
+          <span class="point-samples">{{ point.samples }} 次</span>
         </div>
-      </div>
-      <div class="note">
-        对比测试会依次以 WebGPU、WASM 加载同一模型并对同一图片推理；切换后端时先卸载模型，耗时包含初始化差异。
       </div>
     </a-card>
 
-    <a-card class="panel section">
-      <template #title>
-        <div class="table-header">
-          <span>推理日志</span>
-          <a-radio-group v-model="backendFilter" size="small" type="button" class="filter">
-            <a-radio value="all">全部</a-radio>
-            <a-radio value="webgpu">WebGPU</a-radio>
-            <a-radio value="wasm">WASM</a-radio>
-          </a-radio-group>
-        </div>
-      </template>
-
-      <a-table :data="filteredLogs" :pagination="{ pageSize: 10 }" size="small" row-key="id">
-        <a-table-column title="模型" data-index="modelId" :width="200" />
-        <a-table-column title="任务" data-index="taskType" :width="140" />
-        <a-table-column title="后端" data-index="backend" :width="100" />
-        <a-table-column title="耗时" :width="100">
-          <template #cell="{ record }">
-            {{ formatMs((record as { duration: number }).duration) }}
-          </template>
-        </a-table-column>
-        <a-table-column title="状态" data-index="status" :width="100" />
-        <a-table-column title="时间" :width="170">
-          <template #cell="{ record }">
-            {{ formatDateTime((record as { createdAt: number }).createdAt) }}
-          </template>
-        </a-table-column>
+    <a-card class="panel section" title="推理记录（最近 100 条）">
+      <a-table
+        :data="performanceStore.logs"
+        :pagination="{ pageSize: 10, size: 'small' }"
+        size="small"
+        row-key="id"
+        :columns="[
+          { title: '时间', slotName: 'time' },
+          { title: '模型', dataIndex: 'modelId' },
+          { title: '任务', slotName: 'task' },
+          { title: '后端', dataIndex: 'backend', width: 90 },
+          { title: '耗时', slotName: 'duration' },
+          { title: '状态', dataIndex: 'status', width: 90 },
+        ]"
+      >
+        <template #time="{ record }">
+          {{ formatDateTime(rowOf(record).createdAt) }}
+        </template>
+        <template #task="{ record }">
+          {{ taskLabel(rowOf(record).taskType) }}
+        </template>
+        <template #duration="{ record }">
+          {{ formatMs(rowOf(record).duration) }}
+        </template>
       </a-table>
     </a-card>
   </div>
